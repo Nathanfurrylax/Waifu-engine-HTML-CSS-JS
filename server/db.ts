@@ -62,6 +62,35 @@ function safeParseTraits(json: unknown): CharacterTraits {
   }
 }
 
+function safeParseApiTags(json: unknown): string[] {
+  if (typeof json !== 'string') return [];
+  try {
+    const parsed = JSON.parse(json);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((t) => String(t).trim()).filter(Boolean).slice(0, 20);
+  } catch {
+    return [];
+  }
+}
+
+function safeParseApiTagRanks(json: unknown): Record<string, number> {
+  if (typeof json !== 'string') return {};
+  try {
+    const parsed = JSON.parse(json);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      const num = Number(v);
+      if (Number.isFinite(num)) {
+        out[k.toLowerCase()] = Math.max(0, Math.min(100, Math.round(num)));
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
 function rowToCharacter(row: Record<string, unknown>): CharacterRecord {
   const img = String(row['image_url'] || '');
   const rawUrl = row['raw_url'] ? String(row['raw_url']) : null;
@@ -79,6 +108,8 @@ function rowToCharacter(row: Record<string, unknown>): CharacterRecord {
     category: String(row['category'] || 'character'),
     favoritesCount: Number(row['favorites_count'] || 0),
     traits: safeParseTraits(row['traits_json']),
+    apiTags: safeParseApiTags(row['api_tags_json']),
+    apiTagRanks: safeParseApiTagRanks(row['api_tag_ranks_json']),
     rawUrl: isValidHttpsUrl(rawUrl) ? rawUrl : null,
     updatedAt: String(row['updated_at'] || ''),
   };
@@ -121,6 +152,8 @@ export function createDatabase(dbPathOverride?: string) {
       category TEXT NOT NULL,
       favorites_count INTEGER NOT NULL DEFAULT 0,
       traits_json TEXT NOT NULL,
+      api_tags_json TEXT NOT NULL DEFAULT '[]',
+      api_tag_ranks_json TEXT NOT NULL DEFAULT '{}',
       raw_url TEXT,
       updated_at TEXT NOT NULL
     );
@@ -188,6 +221,15 @@ export function createDatabase(dbPathOverride?: string) {
     );
   `);
 
+  // Safe migrations for pre-existing SQLite files
+  const cols = db.prepare(`PRAGMA table_info(characters_cache)`).all();
+  if (!cols.some((c) => String(c['name']) === 'api_tags_json')) {
+    db.exec(`ALTER TABLE characters_cache ADD COLUMN api_tags_json TEXT NOT NULL DEFAULT '[]'`);
+  }
+  if (!cols.some((c) => String(c['name']) === 'api_tag_ranks_json')) {
+    db.exec(`ALTER TABLE characters_cache ADD COLUMN api_tag_ranks_json TEXT NOT NULL DEFAULT '{}'`);
+  }
+
   const upsertUserStmt = db.prepare(`
     INSERT INTO users (user_id, discord_id, username, global_name, avatar_hash, avatar_url, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -204,8 +246,8 @@ export function createDatabase(dbPathOverride?: string) {
   const upsertCharStmt = db.prepare(`
     INSERT INTO characters_cache (
       char_key, source, external_id, name, native_name, series, image_url,
-      description, gender, age, category, favorites_count, traits_json, raw_url, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      description, gender, age, category, favorites_count, traits_json, api_tags_json, api_tag_ranks_json, raw_url, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(char_key) DO UPDATE SET
       name = excluded.name,
       native_name = excluded.native_name,
@@ -217,6 +259,8 @@ export function createDatabase(dbPathOverride?: string) {
       category = excluded.category,
       favorites_count = excluded.favorites_count,
       traits_json = excluded.traits_json,
+      api_tags_json = excluded.api_tags_json,
+      api_tag_ranks_json = excluded.api_tag_ranks_json,
       raw_url = excluded.raw_url,
       updated_at = excluded.updated_at
   `);
@@ -290,6 +334,8 @@ export function createDatabase(dbPathOverride?: string) {
           item.category,
           item.favoritesCount,
           JSON.stringify(item.traits),
+          JSON.stringify(item.apiTags || []),
+          JSON.stringify(item.apiTagRanks || {}),
           item.rawUrl,
           item.updatedAt || now,
         );

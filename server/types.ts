@@ -12,6 +12,22 @@ export type TraitAxisKey =
 
 export type CharacterTraits = Record<TraitAxisKey, string[]>;
 
+export interface PredictedTag {
+  tag: string;
+  confidence: number; // Calibrated Bayesian posterior probability 0..99
+  lift: number; // Ratio P(tag | candidate) / P(tag) in corpus
+  pmi: number; // Mean positive pointwise mutual information with candidate's verified tags
+  fromCharacters: string[];
+  likelyLiked: boolean;
+  learnedWeight: number | null; // Weight from L2 logistic preference model when trained
+}
+
+export interface FeatureContribution {
+  label: string;
+  kind: 'trait' | 'tag' | 'series' | 'text';
+  weight: number; // Signed contribution to preference logit
+}
+
 export interface CharacterRecord {
   charKey: string; // e.g. "anilist:1234", "jikan:417", "waifu_pics:waifu:abc"
   source: DataSource;
@@ -26,6 +42,8 @@ export interface CharacterRecord {
   category: string;
   favoritesCount: number;
   traits: CharacterTraits;
+  apiTags: string[];
+  apiTagRanks?: Record<string, number>; // Real 0..100 tag relevance scores from API (e.g. AniList)
   rawUrl: string | null;
   updatedAt: string;
 }
@@ -59,18 +77,28 @@ export type RecommendationBucket =
   | 'exploration_libre';
 
 export interface ScoredCharacter extends CharacterRecord {
-  score: number; // 0..100
+  score: number; // 0..100 (personalized probability/relevance or Bayesian exploration index in cold-start)
+  coldStart: boolean; // True when user has 0 interactions — never misrepresented as personal compatibility
   confidence: number; // 0..100
   confidenceLabel: 'faible' | 'moyenne' | 'élevée';
-  coverage: number; // 0..100 (% of 6 axes documented)
+  coverage: number; // 0..100 (% of 6 immutable axes documented)
   unknownAxes: TraitAxisKey[];
   bucket: RecommendationBucket;
   reasons: string[];
+  predictedTags: PredictedTag[];
   breakdown: {
-    traitScore: number | null;
-    textScore: number;
+    traitScore: number | null; // IDF-weighted cosine over immutable 6 axes
+    textScore: number; // Combined sublinear TF-IDF cosine + BM25 score
+    tagScore: number | null; // IDF & rank-weighted API tag cosine
+    mlProbability: number | null; // Calibrated L2 logistic regression probability (0..100)
+    rocchioScore: number | null; // Rocchio prototype cosine (0..100)
+    noveltyScore: number; // 1 - max similarity to liked items (0..100)
     preferenceAdjustment: number;
     discoveryBonus: number;
+  };
+  modelFactors?: {
+    positive: FeatureContribution[];
+    negative: FeatureContribution[];
   };
   userState?: UserInteraction;
 }
@@ -90,6 +118,38 @@ export interface ComparisonResult {
   similarityPercent: number;
   coveragePercent: number;
   sharedTraits: string[];
+  sharedApiTags: string[];
+  tagSimilarityPercent: number | null;
+  textSimilarityPercent: number;
   rows: ComparisonRow[];
   note: string;
+}
+
+export interface EngineMetrics {
+  algorithm: string;
+  corpusSize: number;
+  taggedCharacters: number;
+  uniqueTags: number;
+  uniqueTerms: number;
+  evaluation: {
+    method: string;
+    testedItems: number;
+    hitRateAt5: number; // %
+    baselineHitRateAt5: number; // % (naive corpus popularity baseline)
+    precisionAt3: number; // %
+    recallAt5: number; // %
+    mrr: number; // 0..1
+    predictionCoverage: number; // %
+  };
+  userModel: {
+    trained: boolean;
+    trainingSamples: number;
+    positiveSamples: number;
+    negativeSamples: number;
+    activeFeatures: number;
+    trainLoss: number | null;
+    regularizationLambda: number;
+    topPositiveFeatures: FeatureContribution[];
+    topNegativeFeatures: FeatureContribution[];
+  };
 }

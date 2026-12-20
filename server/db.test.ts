@@ -24,6 +24,7 @@ test('SQLite isolates user data by discord:<id> and cascades GDPR deletion', () 
         category: 'anime',
         favoritesCount: 10000,
         traits: { personality: ['Calme'], appearance: [], archetype: ['Magicienne'], behavior: [], universe: ['Fantasy'], role: [] },
+        apiTags: ['Fantasy', 'Adventure', 'Magic'],
         rawUrl: 'https://anilist.co/character/42',
         updatedAt: new Date().toISOString(),
       },

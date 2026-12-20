@@ -201,16 +201,85 @@ export async function openCharacterDetailModal(initialChar, ctx) {
         }, icon('external', 14), 'Voir la source')
       : null;
 
+    const apiTags = Array.isArray(char.apiTags) ? char.apiTags : [];
+    const apiTagRanks = char.apiTagRanks && typeof char.apiTagRanks === 'object' ? char.apiTagRanks : {};
+    const predictedTags = Array.isArray(char.predictedTags) ? char.predictedTags : [];
+
+    const apiTagsFormatted = apiTags.map((t) => {
+      const r = apiTagRanks[t.toLowerCase()];
+      return typeof r === 'number' ? `${t} (${r} %)` : t;
+    });
+
+    const apiTagsRow = el('div', { style: 'font-size:0.86rem; color: var(--text-muted); margin-top:6px;' },
+      el('strong', { style: 'color: var(--text); font-weight:600;' }, 'Tags API vérifiés (pertinence source) : '),
+      apiTagsFormatted.length > 0 ? apiTagsFormatted.join(' · ') : 'Aucun tag fourni par la source (non pénalisé)',
+    );
+
+    const predictedTagsRow = predictedTags.length > 0
+      ? el('div', { style: 'display:flex; flex-direction:column; gap:4px; margin-top:8px;' },
+          el('strong', { style: 'color: var(--text); font-size:0.86rem; font-weight:600;' },
+            'Tags prédits (k-NN bayésien + PPMI + Lift) :',
+          ),
+          el('ul', { style: 'margin:0 0 0 18px; padding:0; color: var(--text-muted); font-size:0.84rem;' },
+            predictedTags.map((pt) => {
+              const stats = [`${pt.confidence} %`];
+              if (typeof pt.lift === 'number') stats.push(`lift ${pt.lift}×`);
+              if (typeof pt.pmi === 'number' && pt.pmi > 0) stats.push(`PPMI ${pt.pmi}`);
+              const origin = pt.fromCharacters?.length ? ` · via ${pt.fromCharacters.join(', ')}` : '';
+              const learned = pt.likelyLiked && typeof pt.learnedWeight === 'number'
+                ? ` · poids appris +${pt.learnedWeight}`
+                : '';
+              return el('li', { style: 'margin-bottom:3px;' },
+                `${pt.tag} (${stats.join(', ')})${origin}${learned}`,
+              );
+            }),
+          ),
+        )
+      : el('div', { style: 'font-size:0.84rem; color: var(--text-subtle); margin-top:4px;' },
+          'Tags prédits : aucun voisin similaire ou co-occurrence PPMI suffisante.',
+        );
+
+    const b = char.breakdown || {};
+    const metricParts = [];
+    if (typeof b.mlProbability === 'number') metricParts.push(`Régression L2 : ${b.mlProbability} %`);
+    if (typeof b.rocchioScore === 'number') metricParts.push(`Rocchio : ${b.rocchioScore} %`);
+    if (typeof b.traitScore === 'number') metricParts.push(`Axes 6D (IDF) : ${b.traitScore} %`);
+    if (typeof b.tagScore === 'number') metricParts.push(`Tags API (IDF) : ${b.tagScore} %`);
+    if (typeof b.textScore === 'number' && b.textScore > 0) metricParts.push(`BM25 / TF-IDF : ${b.textScore} %`);
+    if (typeof b.noveltyScore === 'number' && !char.coldStart) metricParts.push(`Nouveauté : ${b.noveltyScore} %`);
+
+    const modelFactorsRow = char.modelFactors && (char.modelFactors.positive?.length || char.modelFactors.negative?.length)
+      ? el('div', { style: 'font-size:0.82rem; color: var(--text-muted); margin-top:6px;' },
+          char.modelFactors.positive?.length
+            ? el('div', {},
+                el('strong', { style: 'color: var(--accent); font-weight:600;' }, 'Poids positifs appris : '),
+                char.modelFactors.positive.map((f) => `${f.label} (+${f.weight.toFixed(2)})`).join(' · '),
+              )
+            : null,
+          char.modelFactors.negative?.length
+            ? el('div', { style: 'margin-top:2px;' },
+                el('strong', { style: 'color: var(--danger, #f87171); font-weight:600;' }, 'Freins appris : '),
+                char.modelFactors.negative.map((f) => `${f.label} (${f.weight.toFixed(2)})`).join(' · '),
+              )
+            : null,
+        )
+      : null;
+
+    const reasonsHeading = char.coldStart
+      ? `Mode exploration (indice ${char.score ?? '—'}) · Aucun signal utilisateur enregistré`
+      : `Compatibilité estimée : ${char.score ?? '—'} % · Confiance ${char.confidenceLabel || 'faible'} (${char.coverage ?? 0} % de couverture)`;
+
     const reasonsBlock = el('div', { style: 'display:flex; flex-direction:column; gap:6px;' },
-      el('h3', { style: 'font-size:0.98rem;' },
-        `Compatibilité estimée : ${char.score ?? '—'} % · Confiance ${char.confidenceLabel || 'faible'} (${char.coverage ?? 0} % de couverture)`,
-      ),
+      el('h3', { style: 'font-size:0.98rem;' }, reasonsHeading),
       el('p', { className: 'subtle', style: 'font-size:0.84rem;' },
-        `Catégorie : ${formatBucketLabel(char.bucket)}`,
+        `Catégorie : ${formatBucketLabel(char.bucket)}${metricParts.length ? ` · ${metricParts.join(' · ')}` : ''}`,
       ),
       el('ul', { style: 'margin:4px 0 0 18px; padding:0; color: var(--text-muted); font-size:0.9rem;' },
         (char.reasons || []).map((r) => el('li', { style: 'margin-bottom:4px;' }, r)),
       ),
+      apiTagsRow,
+      predictedTagsRow,
+      modelFactorsRow,
     );
 
     const reportToggle = el('button', {

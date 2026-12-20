@@ -28,11 +28,17 @@ export function buildCharacterCard(char, { onOpenDetail, onToggleFavorite, onPic
     el('div', { className: 'char-media-scrim', 'aria-hidden': 'true' }),
     el('div', { className: 'char-score-overlay' },
       el('span', { className: 'char-score-num tabular' },
-        typeof char.score === 'number' ? `${char.score} %` : '—',
+        char.coldStart
+          ? `Indice ${typeof char.score === 'number' ? char.score : '—'}`
+          : typeof char.score === 'number'
+            ? `${char.score} %`
+            : '—',
       ),
-      char.confidenceLabel
-        ? el('span', { className: 'char-conf-text' }, `Confiance ${char.confidenceLabel}`)
-        : null,
+      char.coldStart
+        ? el('span', { className: 'char-conf-text' }, 'Exploration (non personnalisé)')
+        : char.confidenceLabel
+          ? el('span', { className: 'char-conf-text' }, `Confiance ${char.confidenceLabel}`)
+          : null,
     ),
   );
 

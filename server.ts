@@ -24,6 +24,7 @@ import {
   TRAIT_AXIS_LABELS,
   WAIFU_PICS_SFW_ALLOWLIST,
   compareCharacters,
+  computeEngineMetrics,
   diversifyRecommendations,
   isAllowedWaifuCategory,
   scoreCandidates,
@@ -394,14 +395,26 @@ app.get('/api/recommendations', async (req: Request, res: Response) => {
   const force = req.query['refresh'] === '1';
   const limit = Math.max(6, Math.min(30, Number(req.query['limit'] || 18)));
 
-  const { items: aniItems, sourceWarning } = await ensureSourceCached('anilist', {
-    force,
-    limit: 28,
-    page: force ? ((Math.floor(Date.now() / 10000) % 3) + 1) : 1,
-  });
+  // Ensure a statistically rich AniList corpus (up to 3 pages = ~75 SFW characters) for PPMI / k-NN / IDF
+  let sourceWarning: string | null = null;
+  let aniItems: CharacterRecord[] = [];
+  const existingCount = db.listCachedCharacters({ source: 'anilist', limit: 120 }).length;
+
+  if (existingCount < 50 || force) {
+    const pages = force ? [1, 2, 3] : [1, 2, 3];
+    const results = await Promise.all(
+      pages.map((p) => ensureSourceCached('anilist', { force, limit: 25, page: p })),
+    );
+    aniItems = results.flatMap((r) => r.items);
+    sourceWarning = results.find((r) => r.sourceWarning)?.sourceWarning || null;
+  } else {
+    const res1 = await ensureSourceCached('anilist', { force: false, limit: 25, page: 1 });
+    aniItems = res1.items;
+    sourceWarning = res1.sourceWarning;
+  }
 
   // Include any already-cached Jikan or Waifu.pics characters for richer diversification
-  const allCached = db.listCachedCharacters({ limit: 80 });
+  const allCached = db.listCachedCharacters({ limit: 120 });
   const pool = allCached.length > 0 ? allCached : aniItems;
 
   const profile = buildProfileContext(userId);
@@ -431,12 +444,23 @@ app.get('/api/recommendations', async (req: Request, res: Response) => {
 
   res.json({
     personalized: Boolean(userId && profile.likedChars.length > 0),
+    coldStart: profile.likedChars.length === 0 && profile.dislikedChars.length === 0,
     authenticated: Boolean(userId),
+    corpusSize: pool.length,
     stats,
     threshold: weights.minThreshold,
     recommendations,
     sourceWarning,
   });
+});
+
+app.get('/api/engine/metrics', (_req: Request, res: Response) => {
+  const userId = getAuthenticatedUserId(_req);
+  const corpus = db.listCachedCharacters({ limit: 120 });
+  const profile = buildProfileContext(userId);
+  const weights = userId ? db.getPreferences(userId) : DEFAULT_WEIGHTS;
+  const metrics = computeEngineMetrics(corpus, profile, weights);
+  res.json({ metrics });
 });
 
 app.get('/api/catalog', async (req: Request, res: Response) => {
@@ -509,7 +533,10 @@ app.get('/api/characters/:charKey', (req: Request, res: Response) => {
   const userId = getAuthenticatedUserId(req);
   const profile = buildProfileContext(userId);
   const weights = userId ? db.getPreferences(userId) : DEFAULT_WEIGHTS;
-  const [scored] = scoreCandidates([char], profile, weights);
+  const cachedPool = db.listCachedCharacters({ limit: 120 });
+  const pool = [char, ...cachedPool.filter((c) => c.charKey !== char.charKey)];
+  const scoredList = scoreCandidates(pool, profile, weights);
+  const scored = scoredList.find((c) => c.charKey === char.charKey) || scoredList[0];
   res.json({ character: scored });
 });
 

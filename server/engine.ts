@@ -1,9 +1,25 @@
+import {
+  buildCorpusModel,
+  computeBm25Score,
+  computePairwiseSimilarity,
+  cosineSparse,
+  evaluateTagPredictionLOO,
+  l2Normalize,
+  mmrRerank,
+  normalizeWeights,
+  predictTagsForIndex,
+  sparseDot,
+  tokenizeText,
+  tokenizeWithBigrams,
+  trainPreferenceModel,
+} from './ml.ts';
+import type { CorpusModel } from './ml.ts';
 import type {
   CharacterRecord,
   CharacterTraits,
   ComparisonResult,
   ComparisonRow,
-  FeedbackAction,
+  EngineMetrics,
   PreferenceWeights,
   RecommendationBucket,
   ScoredCharacter,
@@ -29,23 +45,24 @@ export const WAIFU_PICS_SFW_ALLOWLIST = [
   'smug',
 ] as const;
 
-export const TRAIT_AXIS_LABELS: Record<TraitAxisKey, string> = {
+// Immutable core algorithm axes — never remove or rename these 6 elements
+export const TRAIT_AXIS_LABELS: Readonly<Record<TraitAxisKey, string>> = Object.freeze({
   personality: 'Personnalité',
   appearance: 'Apparence / style',
   archetype: 'Archétype',
   behavior: 'Comportement',
   universe: 'Univers / ambiance',
   role: 'Rôle narratif',
-};
+});
 
-export const ALL_TRAIT_AXES: TraitAxisKey[] = [
+export const ALL_TRAIT_AXES: readonly TraitAxisKey[] = Object.freeze([
   'personality',
   'appearance',
   'archetype',
   'behavior',
   'universe',
   'role',
-];
+]);
 
 export const DEFAULT_WEIGHTS: PreferenceWeights = {
   personality: 75,
@@ -57,20 +74,8 @@ export const DEFAULT_WEIGHTS: PreferenceWeights = {
   minThreshold: 0,
 };
 
-const STOPWORDS = new Set([
-  'the', 'and', 'for', 'that', 'this', 'with', 'from', 'into', 'about', 'after',
-  'before', 'during', 'while', 'where', 'when', 'which', 'their', 'there', 'they',
-  'them', 'have', 'has', 'had', 'were', 'was', 'are', 'but', 'not', 'you', 'your',
-  'she', 'her', 'hers', 'him', 'his', 'who', 'will', 'can', 'could', 'would',
-  'should', 'also', 'very', 'more', 'most', 'only', 'just', 'like', 'even', 'been',
-  'being', 'over', 'such', 'than', 'then', 'once', 'some', 'many', 'other', 'each',
-  'les', 'des', 'une', 'est', 'sont', 'pour', 'dans', 'par', 'sur', 'avec', 'plus',
-  'tout', 'tous', 'elle', 'lui', 'son', 'ses', 'leur', 'leurs', 'mais', 'comme',
-  'pas', 'qui', 'que', 'quoi', 'dont', 'aux', 'ces', 'cet', 'cette', 'etre', 'être',
-]);
-
-// Keyword dictionary strictly mapping EXPLICITLY evidenced text terms to normalized French tags.
-// If no evidence is present in the source text/metadata, the axis stays empty (never invented).
+// Evidence-based dictionary strictly mapping EXPLICITLY stated terms to the 6 immutable axes.
+// If no evidence is present in the source metadata/description, the axis stays empty (never invented).
 const TRAIT_PATTERNS: Record<TraitAxisKey, Array<[RegExp, string]>> = {
   personality: [
     [/\b(calm|composed|tranquil|serene|calme|sereine?)\b/i, 'Calme'],
@@ -121,7 +126,7 @@ const TRAIT_PATTERNS: Record<TraitAxisKey, Array<[RegExp, string]>> = {
     [/\b(independent|self-reliant|indépendante?)\b/i, 'Indépendante'],
     [/\b(observant|analytical|attentive|observatrice?|analytique)\b/i, 'Observatrice'],
     [/\b(polite|formal|courteous|polie?|courtoise?)\b/i, 'Courtoise'],
-    [/\b(reckless|impulsive|impulsive?|audacieuse?)\b/i, 'Audacieuse'],
+    [/\b(reckless|impulsive|audacieuse?)\b/i, 'Audacieuse'],
     [/\b(hardworking|diligent|studious|studieuse?|appliquée?)\b/i, 'Appliquée'],
   ],
   universe: [
@@ -163,20 +168,16 @@ export function isValidHttpsUrl(url: string | null | undefined): boolean {
 export function sanitizeDescription(raw: string | null | undefined): string {
   if (!raw || typeof raw !== 'string') return '';
   let text = raw;
-  // Remove AniList/MAL spoiler blocks completely
   text = text.replace(/~![\s\S]*?!~/g, '');
   text = text.replace(/\[spoiler[^\]]*\][\s\S]*?\[\/spoiler\]/gi, '');
   text = text.replace(/<span[^>]*class="[^"]*spoiler[^"]*"[^>]*>[\s\S]*?<\/span>/gi, '');
-  // Replace line breaks with spaces/newlines before stripping remaining HTML
   text = text.replace(/<br\s*\/?>/gi, '\n');
   text = text.replace(/<\/(p|div|li)>/gi, '\n');
   text = text.replace(/<[^>]+>/g, '');
-  // Remove markdown formatting like __bold__, **bold**, _italic_, *italic*, [link](url)
   text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '$1');
   text = text.replace(/(__|\*\*|~~)/g, '');
   text = text.replace(/(^|[\s(])_([^_\n]+)_(?=[\s).,;:!?]|$)/g, '$1$2');
   text = text.replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:!?]|$)/g, '$1$2');
-  // Decode common HTML entities safely
   text = text
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
@@ -184,7 +185,6 @@ export function sanitizeDescription(raw: string | null | undefined): string {
     .replace(/&quot;/g, '"')
     .replace(/&#0?39;|&apos;/g, "'")
     .replace(/&nbsp;/g, ' ');
-  // Normalize whitespace & limit extreme length
   text = text
     .replace(/[ \t]+/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
@@ -229,20 +229,12 @@ export function extractVerifiedTraits(input: {
   return traits;
 }
 
-export function tokenizeText(text: string): string[] {
-  return text
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9\s-]/g, ' ')
-    .split(/\s+/)
-    .filter((tok) => tok.length >= 3 && !STOPWORDS.has(tok));
-}
+export { tokenizeText };
 
 export function buildTfIdfVectors(docs: string[]): Array<Map<string, number>> {
   const n = docs.length;
   if (n === 0) return [];
-  const tokenized = docs.map(tokenizeText);
+  const tokenized = docs.map(tokenizeWithBigrams);
   const df = new Map<string, number>();
 
   for (const tokens of tokenized) {
@@ -258,28 +250,16 @@ export function buildTfIdfVectors(docs: string[]): Array<Map<string, number>> {
       tf.set(tok, (tf.get(tok) || 0) + 1);
     }
     const vec = new Map<string, number>();
-    const total = tokens.length || 1;
     for (const [term, count] of tf.entries()) {
       const idf = Math.log((n + 1) / ((df.get(term) || 0) + 1)) + 1;
-      vec.set(term, (count / total) * idf);
+      vec.set(term, (1 + Math.log(count)) * idf);
     }
-    return vec;
+    return l2Normalize(vec);
   });
 }
 
 export function cosineSimilarity(a: Map<string, number>, b: Map<string, number>): number {
-  if (a.size === 0 || b.size === 0) return 0;
-  let dot = 0;
-  let magA = 0;
-  let magB = 0;
-  for (const [k, v] of a.entries()) {
-    magA += v * v;
-    const bv = b.get(k);
-    if (bv !== undefined) dot += v * bv;
-  }
-  for (const v of b.values()) magB += v * v;
-  if (magA === 0 || magB === 0) return 0;
-  return dot / (Math.sqrt(magA) * Math.sqrt(magB));
+  return cosineSparse(a, b);
 }
 
 export function getTraitCoverage(traits: CharacterTraits): {
@@ -303,18 +283,6 @@ export function getTraitCoverage(traits: CharacterTraits): {
   };
 }
 
-function jaccard(a: string[], b: string[]): number {
-  if (a.length === 0 || b.length === 0) return 0;
-  const setA = new Set(a.map((v) => v.toLowerCase()));
-  const setB = new Set(b.map((v) => v.toLowerCase()));
-  let inter = 0;
-  for (const item of setA) {
-    if (setB.has(item)) inter += 1;
-  }
-  const union = new Set([...setA, ...setB]).size;
-  return union === 0 ? 0 : inter / union;
-}
-
 export interface UserProfileContext {
   likedChars: CharacterRecord[];
   dislikedChars: CharacterRecord[];
@@ -322,53 +290,45 @@ export interface UserProfileContext {
   interactionsByKey: Map<string, UserInteraction>;
 }
 
-function normalizeWeights(weights: PreferenceWeights): Record<TraitAxisKey, number> {
-  const raw: Record<TraitAxisKey, number> = {
-    personality: Math.max(0, weights.personality),
-    appearance: Math.max(0, weights.appearance),
-    archetype: Math.max(0, weights.archetype),
-    behavior: Math.max(0, weights.behavior),
-    universe: Math.max(0, weights.universe),
-    role: Math.max(0, weights.role),
-  };
-  const sum = Object.values(raw).reduce((s, v) => s + v, 0);
-  if (sum <= 0) {
-    return {
-      personality: 1 / 6,
-      appearance: 1 / 6,
-      archetype: 1 / 6,
-      behavior: 1 / 6,
-      universe: 1 / 6,
-      role: 1 / 6,
-    };
+function mergePool(
+  candidates: CharacterRecord[],
+  extraChars: CharacterRecord[],
+): CharacterRecord[] {
+  const seen = new Set<string>();
+  const merged: CharacterRecord[] = [];
+  for (const c of candidates) {
+    if (!seen.has(c.charKey)) {
+      seen.add(c.charKey);
+      merged.push(c);
+    }
   }
-  return {
-    personality: raw.personality / sum,
-    appearance: raw.appearance / sum,
-    archetype: raw.archetype / sum,
-    behavior: raw.behavior / sum,
-    universe: raw.universe / sum,
-    role: raw.role / sum,
-  };
+  for (const c of extraChars) {
+    if (!seen.has(c.charKey)) {
+      seen.add(c.charKey);
+      merged.push(c);
+    }
+  }
+  return merged;
 }
 
-function aggregateTraits(chars: CharacterRecord[]): CharacterTraits {
-  const agg: CharacterTraits = {
-    personality: [],
-    appearance: [],
-    archetype: [],
-    behavior: [],
-    universe: [],
-    role: [],
-  };
-  for (const axis of ALL_TRAIT_AXES) {
-    const seen = new Set<string>();
-    for (const c of chars) {
-      for (const val of c.traits[axis] || []) seen.add(val);
+function synthesizeInteractions(profile: UserProfileContext): Map<string, UserInteraction> {
+  const map = new Map<string, UserInteraction>(profile.interactionsByKey);
+  for (const ch of profile.likedChars) {
+    if (!map.has(ch.charKey)) {
+      map.set(ch.charKey, { charKey: ch.charKey, isFavorite: true, rating: null, feedback: 'like' });
     }
-    agg[axis] = Array.from(seen);
   }
-  return agg;
+  for (const ch of profile.dislikedChars) {
+    if (!map.has(ch.charKey)) {
+      map.set(ch.charKey, {
+        charKey: ch.charKey,
+        isFavorite: false,
+        rating: null,
+        feedback: profile.notInterestedKeys.has(ch.charKey) ? 'not_interested' : 'dislike',
+      });
+    }
+  }
+  return map;
 }
 
 export function scoreCandidates(
@@ -379,194 +339,246 @@ export function scoreCandidates(
   if (candidates.length === 0) return [];
 
   const normW = normalizeWeights(weights);
-  const likedAgg = aggregateTraits(profile.likedChars);
-  const dislikedAgg = aggregateTraits(profile.dislikedChars);
+  const fullPool = mergePool(candidates, [...profile.likedChars, ...profile.dislikedChars]);
+  const corpusModel: CorpusModel = buildCorpusModel(fullPool);
+  const interactions = synthesizeInteractions(profile);
+  const mlModel = trainPreferenceModel(interactions, fullPool, corpusModel, normW);
+
+  const likedIndices: number[] = [];
+  for (const liked of profile.likedChars) {
+    const idx = corpusModel.indexByKey.get(liked.charKey);
+    if (idx !== undefined) likedIndices.push(idx);
+  }
+  const hasProfile = mlModel.trained || likedIndices.length > 0;
+  const coldStart = !hasProfile;
+
   const likedSeries = new Set(
     profile.likedChars.map((c) => c.series?.toLowerCase()).filter(Boolean) as string[],
   );
-  const maxPop = Math.max(1, ...candidates.map((c) => c.favoritesCount || 0));
 
-  // Build TF-IDF vectors across all candidates + liked reference docs
-  const allDocs = [
-    ...candidates.map((c) => `${c.name} ${c.series || ''} ${c.description} ${Object.values(c.traits).flat().join(' ')}`),
-    ...profile.likedChars.map((c) => `${c.name} ${c.series || ''} ${c.description} ${Object.values(c.traits).flat().join(' ')}`),
-  ];
-  const vectors = buildTfIdfVectors(allDocs);
-  const likedStart = candidates.length;
-  const likedVecIndices = profile.likedChars.map((_, idx) => likedStart + idx);
-
-  const hasProfile = profile.likedChars.length > 0;
-
-  return candidates.map((candidate, idx) => {
+  // Precompute pairwise text/tag/trait context vs liked items for interpretable breakdowns
+  return candidates.map((candidate) => {
+    const poolIdx = corpusModel.indexByKey.get(candidate.charKey) ?? 0;
     const { coverage, unknownAxes } = getTraitCoverage(candidate.traits);
     const reasons: string[] = [];
+    const candTags = candidate.apiTags || [];
 
-    // 1. Verified trait similarity — UNKNOWN/MISSING AXES ARE STRICTLY SKIPPED (NEVER PENALIZED!)
-    let weightedSimSum = 0;
-    let activeWeightSum = 0;
-    const matchedAxisLabels: string[] = [];
+    // 1. Multi-view nearest-neighbor similarities to user's liked characters (unknown axes strictly skipped)
+    let bestTrait: number | null = null;
+    let bestTag: number | null = null;
+    let maxText = 0;
+    let maxCombined = 0;
+    let closestLikedName: string | null = null;
+    const traitSamples: number[] = [];
+    const tagSamples: number[] = [];
 
-    if (hasProfile) {
-      for (const axis of ALL_TRAIT_AXES) {
-        const candVals = candidate.traits[axis] || [];
-        const userVals = likedAgg[axis] || [];
-        if (candVals.length === 0 || userVals.length === 0) {
-          // Do NOT add to activeWeightSum: missing data never penalizes the score!
-          continue;
-        }
-        const sim = jaccard(candVals, userVals);
-        const w = normW[axis];
-        weightedSimSum += sim * w;
-        activeWeightSum += w;
-        if (sim > 0) {
-          const shared = candVals.filter((v) => userVals.includes(v));
-          if (shared.length > 0) {
-            matchedAxisLabels.push(`${TRAIT_AXIS_LABELS[axis]} : ${shared.slice(0, 2).join(', ')}`);
-          }
-        }
+    for (const li of likedIndices) {
+      if (li === poolIdx) continue;
+      const pw = computePairwiseSimilarity(poolIdx, li, fullPool, corpusModel, normW);
+      if (pw.traitSim !== null) {
+        traitSamples.push(pw.traitSim);
+        if (bestTrait === null || pw.traitSim > bestTrait) bestTrait = pw.traitSim;
+      }
+      if (pw.tagSim !== null) {
+        tagSamples.push(pw.tagSim);
+        if (bestTag === null || pw.tagSim > bestTag) bestTag = pw.tagSim;
+      }
+      if (pw.textSim > maxText) maxText = pw.textSim;
+      if (pw.combined > maxCombined) {
+        maxCombined = pw.combined;
+        closestLikedName = fullPool[li].name;
       }
     }
 
-    const traitScore = activeWeightSum > 0 ? weightedSimSum / activeWeightSum : null;
+    const traitScore =
+      traitSamples.length > 0
+        ? (bestTrait ?? 0) * 0.6 + (traitSamples.reduce((s, v) => s + v, 0) / traitSamples.length) * 0.4
+        : null;
 
-    // 2. TF-IDF text similarity against liked characters
-    let textScore = 0;
-    if (likedVecIndices.length > 0) {
-      const targetVec = vectors[idx];
-      let best = 0;
-      let sum = 0;
-      for (const li of likedVecIndices) {
-        const s = cosineSimilarity(targetVec, vectors[li]);
-        if (s > best) best = s;
-        sum += s;
-      }
-      textScore = best * 0.65 + (sum / likedVecIndices.length) * 0.35;
-    }
+    const tagScore =
+      tagSamples.length > 0
+        ? (bestTag ?? 0) * 0.65 + (tagSamples.reduce((s, v) => s + v, 0) / tagSamples.length) * 0.35
+        : null;
 
-    // 3. Soft penalty on dislikes / not_interested (never harsh zeroing unless explicitly dismissed)
+    // 2. Real L2-regularized Logistic Regression + Rocchio Prototype prediction
+    const mlPred = mlModel.predict(candidate, poolIdx);
+    const mlProb = mlModel.trained ? mlPred.probability : null;
+    const rocchioNorm = mlModel.trained ? Math.max(0, Math.min(1, (mlPred.rocchioCos + 1) / 2)) : null;
+
+    // 3. Real Bayesian k-NN + PPMI + Lift tag prediction (strictly separated from verified apiTags)
+    const predictedTags = predictTagsForIndex(poolIdx, fullPool, corpusModel, normW, {
+      maxPredictions: 5,
+      kNeighbors: 8,
+      learnedTagWeights: mlModel.trained ? mlModel.learnedTagWeights : undefined,
+      excludeSameSeries: true,
+    });
+    const likedPredicted = predictedTags.filter((p) => p.likelyLiked);
+
+    // 4. Explicit interaction adjustment (never harsh zeroing unless explicitly dismissed)
     let preferenceAdjustment = 0;
     const interaction = profile.interactionsByKey.get(candidate.charKey);
     if (interaction?.feedback === 'not_interested' || profile.notInterestedKeys.has(candidate.charKey)) {
-      preferenceAdjustment -= 35;
-      reasons.push('Marqué « Pas intéressé » précédemment (fortement atténué).');
+      preferenceAdjustment -= 40;
+      reasons.push('Marqué « Pas intéressé » (fortement atténué).');
     } else if (interaction?.feedback === 'dislike') {
-      preferenceAdjustment -= 16;
-      reasons.push('Pénalité douce suite à un retour négatif.');
-    } else if (profile.dislikedChars.length > 0) {
-      let dislikeOverlap = 0;
-      let comparedAxes = 0;
-      for (const axis of ALL_TRAIT_AXES) {
-        const candVals = candidate.traits[axis] || [];
-        const disVals = dislikedAgg[axis] || [];
-        if (candVals.length === 0 || disVals.length === 0) continue;
-        comparedAxes += 1;
-        dislikeOverlap += jaccard(candVals, disVals);
-      }
-      if (comparedAxes > 0 && dislikeOverlap / comparedAxes > 0.25) {
-        const softPen = Math.round(Math.min(12, (dislikeOverlap / comparedAxes) * 18));
-        preferenceAdjustment -= softPen;
-        reasons.push(`Légère atténuation (−${softPen}) : quelques traits proches d’éléments écartés.`);
-      }
+      preferenceAdjustment -= 14;
+      reasons.push('Atténué suite à votre retour négatif.');
     }
 
-    if (interaction?.rating && interaction.rating >= 7) {
-      preferenceAdjustment += Math.min(8, interaction.rating - 5);
-    }
-
-    // 4. Discovery potential (new universe or fresh archetype)
+    // 5. Novelty & Discovery Potential (measured as true vector distance: 1 - max similarity)
+    const novelty = hasProfile ? Math.max(0, Math.min(1, 1 - maxCombined)) : 0.5;
     const isNewSeries = Boolean(candidate.series && !likedSeries.has(candidate.series.toLowerCase()));
-    const hasNovelArchetype = candidate.traits.archetype.some((a) => !likedAgg.archetype.includes(a));
-    let discoveryBonus = 0;
-    if (hasProfile) {
-      if (isNewSeries) discoveryBonus += 6;
-      if (hasNovelArchetype) discoveryBonus += 4;
-    }
+    const discoveryBonus = hasProfile ? Math.round((isNewSeries ? 4 : 0) + novelty * 4) : 0;
 
-    // Final Score Calculation (0..100)
-    const popNorm = Math.log10((candidate.favoritesCount || 1) + 1) / Math.log10(maxPop + 1);
-    let rawScore: number;
-    if (!hasProfile) {
-      // Unauthenticated / cold start: combine popularity + trait documentation without inventing taste
-      rawScore = 58 + popNorm * 32 + (coverage / 100) * 6;
-    } else if (traitScore === null) {
-      // Candidate has zero comparable traits: rely on TF-IDF + neutral baseline + discovery (NO trait penalty!)
-      rawScore = 62 + textScore * 22 + discoveryBonus * 0.8 + popNorm * 6 + preferenceAdjustment;
+    // 6. Honest Score Computation
+    const popNorm =
+      Math.log10((candidate.favoritesCount || 0) + 10) / Math.log10(corpusModel.maxFavorites + 10);
+    const tagRichness = Math.min(1, candTags.length / 8);
+
+    let score: number;
+    if (coldStart) {
+      // Honest cold-start: Bayesian popularity + information completeness (NO fake 93% compatibility!)
+      const bayesianPop = (popNorm * 0.78 + 0.22 * (Math.log10(corpusModel.medianFavorites + 10) / Math.log10(corpusModel.maxFavorites + 10)));
+      const infoCompleteness = (coverage / 100) * 0.5 + tagRichness * 0.5;
+      score = Math.round(Math.max(15, Math.min(95, (bayesianPop * 0.65 + infoCompleteness * 0.35) * 100)));
     } else {
-      rawScore =
-        46 +
-        traitScore * 34 +
-        textScore * 16 +
-        discoveryBonus +
-        popNorm * 4 +
-        preferenceAdjustment;
+      // Real ensemble: L2 Logistic Probability + Rocchio + Multi-View k-NN (6 axes, IDF tags, BM25/TF-IDF)
+      let weightedSum = 0;
+      let totalW = 0;
+
+      if (mlProb !== null) {
+        weightedSum += mlProb * 0.38;
+        totalW += 0.38;
+      }
+      if (rocchioNorm !== null) {
+        weightedSum += rocchioNorm * 0.22;
+        totalW += 0.22;
+      }
+      if (traitScore !== null) {
+        weightedSum += traitScore * 0.16;
+        totalW += 0.16;
+      }
+      if (tagScore !== null) {
+        weightedSum += tagScore * 0.16;
+        totalW += 0.16;
+      }
+      if (maxText > 0) {
+        weightedSum += maxText * 0.08;
+        totalW += 0.08;
+      }
+
+      const ensemble = totalW > 0 ? weightedSum / totalW : 0.5;
+      const predLiftBoost = likedPredicted.length > 0 ? Math.min(0.06, likedPredicted.length * 0.025) : 0;
+      const rawPct = (ensemble + predLiftBoost) * 100 + discoveryBonus * 0.6 + preferenceAdjustment;
+      score = Math.max(4, Math.min(99, Math.round(rawPct)));
     }
 
-    const score = Math.max(5, Math.min(99, Math.round(rawScore)));
-
-    // Confidence Calculation (depends on documented coverage + number of user signals)
-    const sampleFactor = hasProfile ? Math.min(1, profile.likedChars.length / 4) : 0.35;
-    const confidence = Math.max(
-      18,
-      Math.min(96, Math.round(25 + coverage * 0.48 + sampleFactor * 24)),
-    );
+    // 7. Honest Confidence (reflects data coverage + API tag depth + real training sample count)
+    const sampleFactor = mlModel.trained ? Math.min(1, mlModel.trainingSamples / 8) : 0;
+    const rawConf =
+      18 +
+      coverage * 0.32 +
+      tagRichness * 22 +
+      (coldStart ? 0 : sampleFactor * 26);
+    const confidence = Math.max(15, Math.min(95, Math.round(rawConf)));
     const confidenceLabel: 'faible' | 'moyenne' | 'élevée' =
       confidence >= 70 ? 'élevée' : confidence >= 45 ? 'moyenne' : 'faible';
 
-    // Determine recommendation bucket for diversification
+    // 8. Bucket Assignment (relevance vs. novelty)
     let bucket: RecommendationBucket;
-    if (!hasProfile) {
-      bucket = popNorm >= 0.72 ? 'similarite_directe' : popNorm >= 0.45 ? 'decouverte_proche' : 'exploration_libre';
-    } else if ((traitScore !== null && traitScore >= 0.35) || textScore >= 0.25) {
+    if (coldStart) {
+      bucket =
+        popNorm >= 0.8 && tagRichness >= 0.5
+          ? 'similarite_directe'
+          : novelty >= 0.45 && tagRichness >= 0.35
+            ? 'decouverte_proche'
+            : 'exploration_libre';
+    } else if (maxCombined >= 0.34 || (mlProb !== null && mlProb >= 0.68)) {
       bucket = 'similarite_directe';
-    } else if (isNewSeries && (traitScore === null || traitScore >= 0.12)) {
+    } else if (isNewSeries && (maxCombined >= 0.14 || likedPredicted.length > 0 || (mlProb !== null && mlProb >= 0.52))) {
       bucket = 'decouverte_proche';
     } else {
       bucket = 'exploration_libre';
     }
 
-    // Build human-readable explanations
-    if (!hasProfile) {
-      if (candidate.favoritesCount > 0) {
-        reasons.push(`Populaire auprès de la communauté (${candidate.favoritesCount.toLocaleString('fr-FR')} favoris).`);
-      } else {
-        reasons.push(`Sélection SFW issue de ${candidate.source === 'waifu_pics' ? 'Waifu.pics' : candidate.source === 'jikan' ? 'Jikan / MAL' : 'AniList'}.`);
+    // 9. Transparent, Mathematically Grounded Explanations
+    const positiveFactors = mlPred.contributions
+      .filter((c) => c.weight > 0.01)
+      .sort((a, b) => b.weight - a.weight)
+      .slice(0, 4);
+    const negativeFactors = mlPred.contributions
+      .filter((c) => c.weight < -0.01)
+      .sort((a, b) => a.weight - b.weight)
+      .slice(0, 4);
+
+    if (coldStart) {
+      if (candTags.length > 0) {
+        reasons.push(`Tags API : ${candTags.slice(0, 3).join(', ')}.`);
       }
-      if (unknownAxes.length > 0) {
-        reasons.push(`${unknownAxes.length} axe(s) non renseigné(s) : neutre, aucune pénalité appliquée.`);
+      if (predictedTags.length > 0) {
+        const top = predictedTags[0];
+        reasons.push(
+          `Tag prédit : ${top.tag} (${top.confidence} %, lift ${top.lift}×${top.pmi > 0 ? `, PPMI ${top.pmi}` : ''}).`,
+        );
+      } else if (unknownAxes.length > 0) {
+        reasons.push(`${unknownAxes.length} axe(s) non renseigné(s) (neutre, non pénalisé).`);
+      }
+      if (reasons.length < 2) {
+        reasons.push('Mode exploration : aimez ou notez des fiches pour entraîner le modèle.');
       }
     } else {
-      if (matchedAxisLabels.length > 0) {
-        reasons.push(`Affinité vérifiée — ${matchedAxisLabels.slice(0, 2).join(' · ')}.`);
+      if (positiveFactors.length > 0) {
+        reasons.push(
+          `Facteurs positifs (régression L2) : ${positiveFactors
+            .slice(0, 2)
+            .map((f) => `${f.label} (+${f.weight.toFixed(2)})`)
+            .join(' · ')}.`,
+        );
       }
-      if (textScore >= 0.12) {
-        reasons.push(`Proximité thématique TF-IDF détectée (${Math.round(textScore * 100)} %).`);
+      if (closestLikedName && maxCombined >= 0.18) {
+        reasons.push(
+          `Voisin proche : ${closestLikedName} (similarité multi-vues ${Math.round(maxCombined * 100)} %).`,
+        );
       }
-      if (isNewSeries && candidate.series) {
-        reasons.push(`Nouvel univers à découvrir : ${candidate.series}.`);
+      if (likedPredicted.length > 0) {
+        reasons.push(
+          `Tag prédit aligné : ${likedPredicted[0].tag} (${likedPredicted[0].confidence} %, lift ${likedPredicted[0].lift}×).`,
+        );
       }
-      if (unknownAxes.length > 0) {
-        reasons.push(`${unknownAxes.length} axe(s) inconnu(s) non pénalisé(s).`);
+      if (negativeFactors.length > 0 && reasons.length < 3) {
+        reasons.push(
+          `Frein appris : ${negativeFactors[0].label} (${negativeFactors[0].weight.toFixed(2)}).`,
+        );
       }
-      if (reasons.length === 0) {
-        reasons.push('Proposition d’exploration pour élargir votre profil.');
+      if (reasons.length < 3 && unknownAxes.length > 0) {
+        reasons.push(`${unknownAxes.length} axe(s) inconnu(s) ignoré(s) sans pénalité.`);
       }
     }
 
     return {
       ...candidate,
       score,
+      coldStart,
       confidence,
       confidenceLabel,
       coverage,
       unknownAxes,
       bucket,
       reasons: reasons.slice(0, 3),
+      predictedTags,
       breakdown: {
         traitScore: traitScore === null ? null : Math.round(traitScore * 100),
-        textScore: Math.round(textScore * 100),
+        textScore: Math.round(maxText * 100),
+        tagScore: tagScore === null ? null : Math.round(tagScore * 100),
+        mlProbability: mlProb === null ? null : Math.round(mlProb * 100),
+        rocchioScore: rocchioNorm === null ? null : Math.round(rocchioNorm * 100),
+        noveltyScore: Math.round(novelty * 100),
         preferenceAdjustment,
         discoveryBonus,
       },
+      modelFactors: mlModel.trained
+        ? { positive: positiveFactors, negative: negativeFactors }
+        : undefined,
       userState: interaction,
     };
   });
@@ -577,42 +589,35 @@ export function diversifyRecommendations(
   limit = 18,
   minThreshold = 0,
 ): ScoredCharacter[] {
-  const filtered = scored
-    .filter((item) => item.score >= minThreshold)
-    .sort((a, b) => b.score - a.score);
+  const filtered = scored.filter((item) => item.score >= minThreshold);
+  if (filtered.length <= 1) return filtered.slice(0, limit);
 
-  const direct = filtered.filter((c) => c.bucket === 'similarite_directe');
-  const near = filtered.filter((c) => c.bucket === 'decouverte_proche');
-  const explore = filtered.filter((c) => c.bucket === 'exploration_libre');
+  // Build corpus model for true Maximal Marginal Relevance (MMR) diversity penalty
+  const model = buildCorpusModel(filtered);
+  const normW = normalizeWeights(DEFAULT_WEIGHTS);
+  const simCache = new Map<string, number>();
 
-  const result: ScoredCharacter[] = [];
-  const used = new Set<string>();
-
-  const pushNext = (list: ScoredCharacter[], maxCount: number) => {
-    let added = 0;
-    for (const item of list) {
-      if (result.length >= limit || added >= maxCount) break;
-      if (!used.has(item.charKey)) {
-        used.add(item.charKey);
-        result.push(item);
-        added += 1;
-      }
-    }
+  const getSim = (aKey: string, bKey: string): number => {
+    const k = aKey < bKey ? `${aKey}|${bKey}` : `${bKey}|${aKey}`;
+    const cached = simCache.get(k);
+    if (cached !== undefined) return cached;
+    const ia = model.indexByKey.get(aKey);
+    const ib = model.indexByKey.get(bKey);
+    if (ia === undefined || ib === undefined) return 0;
+    const s = computePairwiseSimilarity(ia, ib, filtered, model, normW).combined;
+    // Extra light penalty for same-series duplicates so top results span diverse works
+    const sameSeries =
+      filtered[ia].series &&
+      filtered[ib].series &&
+      filtered[ia].series!.toLowerCase() === filtered[ib].series!.toLowerCase()
+        ? 0.18
+        : 0;
+    const val = Math.min(1, s + sameSeries);
+    simCache.set(k, val);
+    return val;
   };
 
-  // Target mix: ~50% similarité directe, ~30% découverte proche, ~20% exploration libre
-  const targetDirect = Math.ceil(limit * 0.5);
-  const targetNear = Math.ceil(limit * 0.3);
-  const targetExplore = Math.max(1, limit - targetDirect - targetNear);
-
-  pushNext(direct, targetDirect);
-  pushNext(near, targetNear);
-  pushNext(explore, targetExplore);
-
-  // Fill remaining slots if one bucket is smaller than target
-  pushNext(filtered, limit - result.length);
-
-  return result;
+  return mmrRerank(filtered, limit, getSim, 0.72);
 }
 
 export function compareCharacters(
@@ -621,13 +626,15 @@ export function compareCharacters(
   weights: PreferenceWeights = DEFAULT_WEIGHTS,
 ): ComparisonResult {
   const normW = normalizeWeights(weights);
+  const model = buildCorpusModel([left, right]);
   const rows: ComparisonRow[] = [];
   const sharedTraits: string[] = [];
 
-  let weightedSim = 0;
-  let activeW = 0;
-  let documentedBoth = 0;
+  const leftTags = left.apiTags || [];
+  const rightTagLower = new Set((right.apiTags || []).map((t) => t.toLowerCase()));
+  const sharedApiTags = leftTags.filter((t) => rightTagLower.has(t.toLowerCase()));
 
+  let documentedBoth = 0;
   for (const axis of ALL_TRAIT_AXES) {
     const lv = left.traits[axis] || [];
     const rv = right.traits[axis] || [];
@@ -644,16 +651,15 @@ export function compareCharacters(
     }
 
     documentedBoth += 1;
-    const sim = jaccard(lv, rv);
-    weightedSim += sim * normW[axis];
-    activeW += normW[axis];
-
     const shared = lv.filter((v) => rv.includes(v));
     for (const s of shared) {
       if (!sharedTraits.includes(s)) sharedTraits.push(s);
     }
 
-    if (sim >= 0.75) {
+    const union = new Set([...lv.map((v) => v.toLowerCase()), ...rv.map((v) => v.toLowerCase())]).size;
+    const jac = union > 0 ? shared.length / union : 0;
+
+    if (jac >= 0.75) {
       rows.push({
         axis,
         label: TRAIT_AXIS_LABELS[axis],
@@ -662,7 +668,7 @@ export function compareCharacters(
         status: 'match',
         statusLabel: 'Commun',
       });
-    } else if (sim > 0) {
+    } else if (jac > 0) {
       rows.push({
         axis,
         label: TRAIT_AXIS_LABELS[axis],
@@ -683,24 +689,21 @@ export function compareCharacters(
     }
   }
 
-  // Blend verified trait similarity with TF-IDF text similarity when available
-  const vecs = buildTfIdfVectors([
-    `${left.name} ${left.series || ''} ${left.description}`,
-    `${right.name} ${right.series || ''} ${right.description}`,
-  ]);
-  const textSim = cosineSimilarity(vecs[0], vecs[1]);
-  const traitSim = activeW > 0 ? weightedSim / activeW : null;
-
-  const similarityPercent =
-    traitSim === null
-      ? Math.round(textSim * 100)
-      : Math.round((traitSim * 0.75 + textSim * 0.25) * 100);
-
+  const pw = computePairwiseSimilarity(0, 1, [left, right], model, normW);
+  const tagSimilarityPercent =
+    pw.tagSim === null ? null : Math.round(sparseDot(model.tagVectors[0], model.tagVectors[1]) * 100);
+  const textSimilarityPercent = Math.round(
+    (sparseDot(model.textVectors[0], model.textVectors[1]) * 0.6 +
+      ((computeBm25Score(model.bm25TermFreqs[0], 1, model) + computeBm25Score(model.bm25TermFreqs[1], 0, model)) / 2) *
+        0.4) *
+      100,
+  );
+  const similarityPercent = Math.round(pw.combined * 100);
   const coveragePercent = Math.round((documentedBoth / ALL_TRAIT_AXES.length) * 100);
 
   const note =
     coveragePercent === 0
-      ? 'Aucun axe n’est renseigné en commun sur les fiches sources : la comparaison s’appuie uniquement sur le texte disponible sans pénaliser les inconnus.'
+      ? 'Aucun axe n’est renseigné en commun sur les fiches sources : la similarité s’appuie sur les tags API (cosinus IDF) et le texte (BM25 + TF-IDF) sans pénaliser les inconnus.'
       : `${documentedBoth} sur ${ALL_TRAIT_AXES.length} axes documentés des deux côtés. Les axes marqués « Inconnu (non pénalisé) » sont exclus du calcul.`;
 
   return {
@@ -709,7 +712,43 @@ export function compareCharacters(
     similarityPercent,
     coveragePercent,
     sharedTraits,
+    sharedApiTags,
+    tagSimilarityPercent,
+    textSimilarityPercent,
     rows,
     note,
+  };
+}
+
+export function computeEngineMetrics(
+  corpus: CharacterRecord[],
+  profile: UserProfileContext,
+  weights: PreferenceWeights = DEFAULT_WEIGHTS,
+): EngineMetrics {
+  const normW = normalizeWeights(weights);
+  const model = buildCorpusModel(corpus);
+  const evaluation = evaluateTagPredictionLOO(corpus, model, normW, 60);
+  const interactions = synthesizeInteractions(profile);
+  const userModel = trainPreferenceModel(interactions, corpus, model, normW);
+
+  return {
+    algorithm:
+      'Ensemble hybride : Régression logistique L2 + Rocchio + k-NN multi-vues (6 axes IDF, Tags IDF/Rank, BM25/TF-IDF) + PPMI/Lift + MMR',
+    corpusSize: corpus.length,
+    taggedCharacters: corpus.filter((c) => (c.apiTags || []).length > 0).length,
+    uniqueTags: model.tagDf.size,
+    uniqueTerms: model.tokenIdf.size,
+    evaluation,
+    userModel: {
+      trained: userModel.trained,
+      trainingSamples: userModel.trainingSamples,
+      positiveSamples: userModel.positiveSamples,
+      negativeSamples: userModel.negativeSamples,
+      activeFeatures: userModel.activeFeatures,
+      trainLoss: userModel.trainLoss,
+      regularizationLambda: userModel.regularizationLambda,
+      topPositiveFeatures: userModel.topPositiveFeatures,
+      topNegativeFeatures: userModel.topNegativeFeatures,
+    },
   };
 }

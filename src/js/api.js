@@ -38,6 +38,8 @@ export const api = {
   getRecommendations: (refresh = false, limit = 18) =>
     request(`/api/recommendations?limit=${encodeURIComponent(limit)}${refresh ? '&refresh=1' : ''}`),
 
+  getEngineMetrics: () => request('/api/engine/metrics'),
+
   getCatalog: ({ source = 'all', category = 'all', search = '', page = 1, limit = 24, refresh = false } = {}) => {
     const params = new URLSearchParams({
       source,

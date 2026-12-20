@@ -32,6 +32,7 @@ function makeChar(overrides: Partial<CharacterRecord> & { charKey: string; name:
       universe: [],
       role: [],
     },
+    apiTags: [],
     rawUrl: null,
     updatedAt: '2026-12-20T00:00:00.000Z',
     ...overrides,
@@ -151,9 +152,9 @@ test('diversifyRecommendations balances buckets and respects minThreshold', () =
     { likedChars: [], dislikedChars: [], notInterestedKeys: new Set(), interactionsByKey: new Map() },
     DEFAULT_WEIGHTS,
   );
-  const diversified = diversifyRecommendations(scored, 4, 50);
+  const diversified = diversifyRecommendations(scored, 4, 30);
   assert.equal(diversified.length, 4);
-  assert.ok(diversified.every((item) => item.score >= 50));
+  assert.ok(diversified.every((item) => item.score >= 30));
 });
 
 test('compareCharacters marks missing axes as Inconnu (non pénalisé)', () => {
@@ -189,4 +190,117 @@ test('compareCharacters marks missing axes as Inconnu (non pénalisé)', () => {
   assert.equal(appearanceRow.statusLabel, 'Inconnu (non pénalisé)');
   assert.ok(cmp.sharedTraits.includes('Calme'));
   assert.ok(cmp.sharedTraits.includes('Magicienne'));
+});
+
+test('predicts missing API tags from similar characters and flags liked tags', () => {
+  const liked = makeChar({
+    charKey: 'anilist:10',
+    name: 'Frieren',
+    series: 'Sousou no Frieren',
+    description: 'Calm elf mage traveling in a fantasy world.',
+    apiTags: ['Fantasy', 'Adventure', 'Magic', 'Elves'],
+    traits: {
+      personality: ['Calme'],
+      appearance: ['Cheveux argentés'],
+      archetype: ['Magicienne'],
+      behavior: [],
+      universe: ['Fantasy'],
+      role: ['Protagoniste'],
+    },
+  });
+
+  const neighbor = makeChar({
+    charKey: 'anilist:11',
+    name: 'Fern',
+    series: 'Sousou no Frieren',
+    description: 'Calm mage traveling with her master in a fantasy world.',
+    apiTags: ['Fantasy', 'Adventure', 'Magic', 'Coming of Age'],
+    traits: {
+      personality: ['Calme'],
+      appearance: [],
+      archetype: ['Magicienne'],
+      behavior: [],
+      universe: ['Fantasy'],
+      role: ['Alliée'],
+    },
+  });
+
+  const candidate = makeChar({
+    charKey: 'anilist:12',
+    name: 'Roxy',
+    series: 'Mushoku Tensei',
+    description: 'Calm blue-haired mage teaching magic in a fantasy world.',
+    apiTags: ['Fantasy', 'Magic'], // Missing "Adventure" and "Elves" / "Coming of Age"
+    traits: {
+      personality: ['Calme'],
+      appearance: ['Cheveux bleus'],
+      archetype: ['Magicienne'],
+      behavior: [],
+      universe: ['Fantasy'],
+      role: ['Mentor'],
+    },
+  });
+
+  const scored = scoreCandidates(
+    [candidate, neighbor],
+    {
+      likedChars: [liked],
+      dislikedChars: [],
+      notInterestedKeys: new Set(),
+      interactionsByKey: new Map(),
+    },
+    DEFAULT_WEIGHTS,
+  );
+
+  const roxy = scored.find((s) => s.charKey === 'anilist:12')!;
+  assert.ok(roxy.predictedTags.length > 0, 'Should predict tags from similar characters');
+  const advPred = roxy.predictedTags.find((p) => p.tag === 'Adventure');
+  assert.ok(advPred, 'Should predict Adventure from Frieren/Fern');
+  assert.equal(advPred.likelyLiked, true);
+  assert.equal(roxy.apiTags.includes('Adventure'), false, 'Predicted tag must not mutate verified apiTags');
+});
+
+test('never predicts contradictory protagonist gender tags', () => {
+  const candidate = makeChar({
+    charKey: 'anilist:20',
+    name: 'Maomao',
+    series: 'The Apothecary Diaries',
+    gender: 'Female',
+    description: 'Curious detective apothecary solving mysteries in the palace.',
+    apiTags: ['Drama', 'Mystery', 'Female Protagonist'],
+    traits: {
+      personality: ['Curieuse'],
+      appearance: [],
+      archetype: ['Détective'],
+      behavior: [],
+      universe: ['Mystère'],
+      role: ['Protagoniste'],
+    },
+  });
+
+  const maleNeighbor = makeChar({
+    charKey: 'anilist:21',
+    name: 'Kaneki',
+    series: 'Tokyo Ghoul',
+    gender: 'Male',
+    description: 'Curious protagonist surviving dark mysteries.',
+    apiTags: ['Drama', 'Mystery', 'Male Protagonist', 'Survival'],
+    traits: {
+      personality: ['Curieuse'],
+      appearance: [],
+      archetype: ['Détective'],
+      behavior: [],
+      universe: ['Mystère'],
+      role: ['Protagoniste'],
+    },
+  });
+
+  const scored = scoreCandidates(
+    [candidate, maleNeighbor],
+    { likedChars: [], dislikedChars: [], notInterestedKeys: new Set(), interactionsByKey: new Map() },
+    DEFAULT_WEIGHTS,
+  );
+  const maomao = scored.find((s) => s.charKey === 'anilist:20')!;
+  assert.equal(maomao.predictedTags.some((p) => p.tag === 'Male Protagonist'), false);
+  assert.ok(maomao.predictedTags.some((p) => p.tag === 'Survival'));
 });

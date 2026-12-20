@@ -62,6 +62,7 @@ const state = {
   compareLeft: '',
   compareRight: '',
   sessions: [],
+  engineMetrics: null,
 };
 
 function loadLocalAppearance() {
@@ -293,11 +294,19 @@ const ctx = {
         state.favorites = res?.items || [];
         renderMain();
       }).catch(() => {});
-    } else if (route === 'profile' && state.user) {
-      api.getSessions().then((res) => {
-        state.sessions = res?.sessions || [];
-        renderMain();
+    } else if (route === 'profile') {
+      api.getEngineMetrics().then((res) => {
+        if (res?.metrics) {
+          state.engineMetrics = res.metrics;
+          renderMain();
+        }
       }).catch(() => {});
+      if (state.user) {
+        api.getSessions().then((res) => {
+          state.sessions = res?.sessions || [];
+          renderMain();
+        }).catch(() => {});
+      }
     }
   },
 
@@ -315,6 +324,9 @@ const ctx = {
       state.recommendationsPersonalized = Boolean(res?.personalized);
       state.recWarning = res?.sourceWarning || null;
       if (res?.stats) state.stats = res.stats;
+      api.getEngineMetrics().then((m) => {
+        if (m?.metrics) state.engineMetrics = m.metrics;
+      }).catch(() => {});
       if (state.user) {
         api.getSessions().then((s) => { state.sessions = s?.sessions || []; }).catch(() => {});
       }

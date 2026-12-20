@@ -57,10 +57,18 @@ export async function fetchAniListCharacters(options?: {
           age
           favourites
           siteUrl
-          media(perPage: 1, sort: POPULARITY_DESC) {
+          media(perPage: 2, sort: POPULARITY_DESC) {
             nodes {
               title { romaji english }
               isAdult
+              genres
+              tags {
+                name
+                rank
+                isGeneralSpoiler
+                isMediaSpoiler
+                isAdult
+              }
             }
           }
         }
@@ -87,7 +95,20 @@ export async function fetchAniListCharacters(options?: {
           age?: string | null;
           favourites?: number;
           siteUrl?: string | null;
-          media?: { nodes?: Array<{ title?: { romaji?: string; english?: string }; isAdult?: boolean }> };
+          media?: {
+            nodes?: Array<{
+              title?: { romaji?: string; english?: string };
+              isAdult?: boolean;
+              genres?: string[];
+              tags?: Array<{
+                name?: string;
+                rank?: number;
+                isGeneralSpoiler?: boolean;
+                isMediaSpoiler?: boolean;
+                isAdult?: boolean;
+              }>;
+            }>;
+          };
         }>;
       };
     };
@@ -98,14 +119,43 @@ export async function fetchAniListCharacters(options?: {
   const out: CharacterRecord[] = [];
 
   for (const ch of list) {
-    const mediaNode = ch.media?.nodes?.[0];
-    // Strictly SFW: exclude characters whose primary media is flagged adult
-    if (mediaNode?.isAdult) continue;
+    const nodes = ch.media?.nodes || [];
+    const mediaNode = nodes.find((n) => !n.isAdult);
+    // Strictly SFW: exclude characters with only adult media
+    if (nodes.length > 0 && !mediaNode) continue;
     const imgUrl = ch.image?.large;
     if (!isValidHttpsUrl(imgUrl)) continue;
     const cleanDesc = sanitizeDescription(ch.description);
     const series = mediaNode?.title?.english || mediaNode?.title?.romaji || null;
-    const traits = extractVerifiedTraits({ description: cleanDesc, series, category: 'anime' });
+
+    // Collect real SFW, spoiler-free tags AND their real AniList rank weights (0..100)
+    const tagSet = new Set<string>();
+    const apiTagRanks: Record<string, number> = {};
+    for (const g of mediaNode?.genres || []) {
+      if (typeof g === 'string' && g.trim()) {
+        const clean = g.trim();
+        tagSet.add(clean);
+        apiTagRanks[clean.toLowerCase()] = 92; // Genres represent high-confidence primary labels
+      }
+    }
+    const rankedTags = (mediaNode?.tags || [])
+      .filter((t) => t?.name && !t.isAdult && !t.isGeneralSpoiler && !t.isMediaSpoiler && (t.rank ?? 0) >= 50)
+      .sort((a, b) => (b.rank ?? 0) - (a.rank ?? 0))
+      .slice(0, 12);
+    for (const t of rankedTags) {
+      if (t.name?.trim()) {
+        const clean = t.name.trim();
+        tagSet.add(clean);
+        apiTagRanks[clean.toLowerCase()] = Math.max(0, Math.min(100, Math.round(t.rank ?? 60)));
+      }
+    }
+    const apiTags = Array.from(tagSet).slice(0, 15);
+
+    const traits = extractVerifiedTraits({
+      description: [cleanDesc, apiTags.join(' ')].filter(Boolean).join(' '),
+      series,
+      category: 'anime',
+    });
 
     out.push({
       charKey: `anilist:${ch.id}`,
@@ -121,6 +171,8 @@ export async function fetchAniListCharacters(options?: {
       category: 'anime',
       favoritesCount: Number(ch.favourites || 0),
       traits,
+      apiTags,
+      apiTagRanks,
       rawUrl: isValidHttpsUrl(ch.siteUrl) ? ch.siteUrl! : null,
       updatedAt: now,
     });
@@ -144,6 +196,7 @@ export async function fetchJikanCharacters(options?: {
       url?: string;
       name?: string;
       name_kanji?: string | null;
+      nicknames?: string[];
       about?: string | null;
       favorites?: number;
       images?: { jpg?: { image_url?: string }; webp?: { image_url?: string } };
@@ -158,6 +211,9 @@ export async function fetchJikanCharacters(options?: {
     const imgUrl = ch.images?.webp?.image_url || ch.images?.jpg?.image_url;
     if (!isValidHttpsUrl(imgUrl)) continue;
     const cleanDesc = sanitizeDescription(ch.about);
+    const apiTags = Array.isArray(ch.nicknames)
+      ? ch.nicknames.map((n) => String(n).trim()).filter((n) => n.length >= 2 && n.length <= 28).slice(0, 6)
+      : [];
     const traits = extractVerifiedTraits({ description: cleanDesc, category: 'anime' });
 
     out.push({
@@ -174,6 +230,7 @@ export async function fetchJikanCharacters(options?: {
       category: 'anime',
       favoritesCount: Number(ch.favorites || 0),
       traits,
+      apiTags,
       rawUrl: isValidHttpsUrl(ch.url) ? ch.url! : null,
       updatedAt: now,
     });
@@ -223,6 +280,7 @@ export async function fetchWaifuPicsCharacters(category = 'waifu', limit = 16): 
         universe: [],
         role: [],
       },
+      apiTags: [prettyCat],
       rawUrl: fileUrl,
       updatedAt: now,
     });
