@@ -1,0 +1,6 @@
+{
+  "name": "Waifu Recommendation Engine",
+  "description": "Moteur de recommandation explicable de personnages d'anime SFW avec authentification Discord OAuth2, persistance SQLite et interface web vanilla responsive.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

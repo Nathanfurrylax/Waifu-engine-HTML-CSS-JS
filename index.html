@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="fr" data-theme="midnight" data-density="comfortable" data-animations="on">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Waifu Recommendation Engine</title>
+    <meta
+      name="description"
+      content="Moteur de recommandation explicable de personnages d'anime SFW avec authentification Discord OAuth2 et persistance SQLite."
+    />
+    <meta property="og:title" content="Waifu Recommendation Engine" />
+    <meta
+      property="og:description"
+      content="Découvrez, comparez et organisez vos personnages d'anime SFW grâce à un moteur de recommandation transparent et sans traits inventés."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <header class="topbar" id="topbar"></header>
+      <main class="main-content" id="main-content" tabindex="-1"></main>
+      <footer class="site-footer" id="site-footer"></footer>
+      <nav class="mobile-nav" id="mobile-nav" aria-label="Navigation principale mobile"></nav>
+    </div>
+
+    <div id="modal-root"></div>
+    <div id="toast-root" class="toast-stack" aria-live="polite" aria-atomic="true"></div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
