@@ -139,16 +139,18 @@ flowchart LR
 ```
 
 Le TF sous-linéaire est :
-
+```maths
 \[
 TF_{sub}(t,d) = 1 + \log(count(t,d))
 \]
-
+```
 Le vecteur TF-IDF est normalisé en L2 :
 
+```maths
 \[
 \hat{x} = \frac{x}{\sqrt{\sum_i x_i^2}}
 \]
+```
 
 ## 6. Similarité pair à pair
 
@@ -177,18 +179,20 @@ flowchart TD
 
 La similarité tags applique un shrinkage :
 
+```maths
 \[
 TagSimilarity = Cosinus(TagA, TagB) \times
 \frac{shared}{shared + 1}
 \]
+```
 
 La similarité texte combine :
 
-\[
+```maths
 TextSimilarity = 0.6 \times Cosinus(TFIDF) +
 0.4 \times BM25_{symétrique}
 \]
-
+```
 Les poids sont renormalisés si une vue manque de données.
 
 ## 7. Score des candidats
@@ -273,10 +277,12 @@ Le modèle utilise 140 époques maximum, un taux d'apprentissage de 0.45 et une 
 
 La prédiction passe par une sigmoïde :
 
+```maths
 \[
 P(y=1)=\frac{1}{1+e^{-z}},
 \qquad z=b+\sum_i w_i x_i
 \]
+```
 
 ## 9. Rocchio centroid
 
@@ -317,16 +323,20 @@ flowchart TD
 
 Un voisin reçoit un noyau exponentiel basé sur la similarité :
 
+```maths
 \[
 neighborWeight = similarity^{1.6}
 \]
+```
 
 Le postérieur utilise une régularisation vers le prior :
 
+```maths
 \[
 P(t|N)=
 \frac{weightedHit + 0.25 \times P(t)}{totalWeight + 0.25}
 \]
+```
 
 Un tag est rejeté s'il présente trop peu de lift ou reste trop générique. La carte finale contient confiance, lift, PPMI, personnages sources et alignement avec les préférences apprises.
 
@@ -348,10 +358,12 @@ flowchart LR
 
 La formule est :
 
+```maths
 \[
 PPMI(a,b)=\max(0, PMI(a,b)\times
 \frac{coWeight}{coWeight+1.5})
 \]
+```
 
 ## 12. Validation croisée des tags
 
