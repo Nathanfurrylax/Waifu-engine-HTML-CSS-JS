@@ -141,13 +141,13 @@ flowchart LR
 Le TF sous-linéaire est :
 
 ```math
-TF_{sub}(t,d) = 1 + \log(	ext{count}(t,d))
+TF_{sub}(t,d) = 1 + \log(\text{count}(t,d))
 ```
 
 Le vecteur TF-IDF est normalisé en L2 :
 
 ```math
-ec{v}_{norm} = rac{ec{v}}{\|ec{v}\|_2} = rac{ec{v}}{\sqrt{\sum_i v_i^2}}
+\vec{v}_{norm} = \frac{\vec{v}}{\|\vec{v}\|_2} = \frac{\vec{v}}{\sqrt{\sum_i v_i^2}}
 ```
 
 ## 6. Similarité pair à pair
@@ -178,13 +178,13 @@ flowchart TD
 La similarité tags applique un shrinkage :
 
 ```math
-	ext{TagSimilarity} = 	ext{Cosinus}(TagA, TagB) 	imes rac{	ext{shared}}{	ext{shared} + 1}
+\text{TagSimilarity} = \text{Cosinus}(TagA, TagB) \times \frac{\text{shared}}{\text{shared} + 1}
 ```
 
 La similarité texte combine :
 
 ```math
-	ext{TextSimilarity} = 0.6 	imes 	ext{Cosinus}(	ext{TFIDF}) + 0.4 	imes 	ext{BM25}_{	ext{symétrique}}
+\text{TextSimilarity} = 0.6 \times \text{Cosinus}(\text{TFIDF}) + 0.4 \times \text{BM25}_{\text{symétrique}}
 ```
 
 Les poids sont renormalisés si une vue manque de données.
@@ -272,7 +272,7 @@ Le modèle utilise 140 époques maximum, un taux d'apprentissage de 0.45 et une 
 La prédiction passe par une sigmoïde :
 
 ```math
-P(y=1)=rac{1}{1+e^{-z}}, \qquad z=b+\sum_i w_i x_i
+P(y=1)=\frac{1}{1+e^{-z}}, \qquad z=b+\sum_i w_i x_i
 ```
 
 ## 9. Rocchio centroid
@@ -315,13 +315,13 @@ flowchart TD
 Un voisin reçoit un noyau exponentiel basé sur la similarité :
 
 ```math
-	ext{neighborWeight} = 	ext{similarity}^{1.6}
+\text{neighborWeight} = \text{similarity}^{1.6}
 ```
 
 Le postérieur utilise une régularisation vers le prior :
 
 ```math
-P(t|N) = rac{	ext{weightedHit} + 0.25 	imes P(t)}{	ext{totalWeight} + 0.25}
+P(t|N) = \frac{\text{weightedHit} + 0.25 \times P(t)}{\text{totalWeight} + 0.25}
 ```
 
 Un tag est rejeté s'il présente trop peu de lift ou reste trop générique. La carte finale contient confiance, lift, PPMI, personnages sources et alignement avec les préférences apprises.
@@ -345,8 +345,7 @@ flowchart LR
 La formule est :
 
 ```math
-	ext{PPMI}(a,b) = \max\left(0, 	ext{PMI}(a,b) 	imes rac{	ext{coWeight}}{	ext{coWeight}+1.5}
-ight)
+\text{PPMI}(a,b) = \max\left(0, \text{PMI}(a,b) \times \frac{\text{coWeight}}{\text{coWeight}+1.5}\right)
 ```
 
 ## 12. Validation croisée des tags
