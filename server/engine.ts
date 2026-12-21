@@ -3,7 +3,7 @@ import {
   computeBm25Score,
   computePairwiseSimilarity,
   cosineSparse,
-  evaluateTagPredictionLOO,
+  evaluateTagPredictionGroupKFold,
   l2Normalize,
   mmrRerank,
   normalizeWeights,
@@ -366,11 +366,14 @@ export function scoreCandidates(
     // 1. Multi-view nearest-neighbor similarities to user's liked characters (unknown axes strictly skipped)
     let bestTrait: number | null = null;
     let bestTag: number | null = null;
+    let bestLatent: number | null = null;
     let maxText = 0;
     let maxCombined = 0;
+    let neighborSupport = 0;
     let closestLikedName: string | null = null;
     const traitSamples: number[] = [];
     const tagSamples: number[] = [];
+    const latentSamples: number[] = [];
 
     for (const li of likedIndices) {
       if (li === poolIdx) continue;
@@ -383,7 +386,12 @@ export function scoreCandidates(
         tagSamples.push(pw.tagSim);
         if (bestTag === null || pw.tagSim > bestTag) bestTag = pw.tagSim;
       }
+      if (pw.latentSim !== null) {
+        latentSamples.push(pw.latentSim);
+        if (bestLatent === null || pw.latentSim > bestLatent) bestLatent = pw.latentSim;
+      }
       if (pw.textSim > maxText) maxText = pw.textSim;
+      if (pw.combined >= 0.05) neighborSupport += pw.combined;
       if (pw.combined > maxCombined) {
         maxCombined = pw.combined;
         closestLikedName = fullPool[li].name;
@@ -400,17 +408,23 @@ export function scoreCandidates(
         ? (bestTag ?? 0) * 0.65 + (tagSamples.reduce((s, v) => s + v, 0) / tagSamples.length) * 0.35
         : null;
 
-    // 2. Real L2-regularized Logistic Regression + Rocchio Prototype prediction
+    const latentScore =
+      latentSamples.length > 0
+        ? (bestLatent ?? 0) * 0.6 + (latentSamples.reduce((s, v) => s + v, 0) / latentSamples.length) * 0.4
+        : null;
+
+    // 2. Real Adam + Adaptive L2 Logistic Regression + Rocchio Prototype prediction
     const mlPred = mlModel.predict(candidate, poolIdx);
     const mlProb = mlModel.trained ? mlPred.probability : null;
     const rocchioNorm = mlModel.trained ? Math.max(0, Math.min(1, (mlPred.rocchioCos + 1) / 2)) : null;
 
-    // 3. Real Bayesian k-NN + PPMI + Lift tag prediction (strictly separated from verified apiTags)
+    // 3. Real CSLS Bayesian k-NN + Support-Shrunk PPMI + SVD + Lift tag prediction
     const predictedTags = predictTagsForIndex(poolIdx, fullPool, corpusModel, normW, {
       maxPredictions: 5,
-      kNeighbors: 8,
+      kNeighbors: 12,
       learnedTagWeights: mlModel.trained ? mlModel.learnedTagWeights : undefined,
       excludeSameSeries: true,
+      useCsls: true,
     });
     const likedPredicted = predictedTags.filter((p) => p.likelyLiked);
 
@@ -425,10 +439,12 @@ export function scoreCandidates(
       reasons.push('Atténué suite à votre retour négatif.');
     }
 
-    // 5. Novelty & Discovery Potential (measured as true vector distance: 1 - max similarity)
+    // 5. Novelty, Discovery Potential & UCB Uncertainty Exploration Bonus
     const novelty = hasProfile ? Math.max(0, Math.min(1, 1 - maxCombined)) : 0.5;
     const isNewSeries = Boolean(candidate.series && !likedSeries.has(candidate.series.toLowerCase()));
-    const discoveryBonus = hasProfile ? Math.round((isNewSeries ? 4 : 0) + novelty * 4) : 0;
+    const discoveryBonus = hasProfile ? Math.round((isNewSeries ? 4 : 0) + novelty * 3) : 0;
+    const ucbUncertainty = hasProfile ? 1 / Math.sqrt(neighborSupport + 1) : 0;
+    const ucbBonus = hasProfile && preferenceAdjustment >= 0 ? Math.round(ucbUncertainty * 4) : 0;
 
     // 6. Honest Score Computation
     const popNorm =
@@ -438,29 +454,33 @@ export function scoreCandidates(
     let score: number;
     if (coldStart) {
       // Honest cold-start: Bayesian popularity + information completeness (NO fake 93% compatibility!)
-      const bayesianPop = (popNorm * 0.78 + 0.22 * (Math.log10(corpusModel.medianFavorites + 10) / Math.log10(corpusModel.maxFavorites + 10)));
+      const bayesianPop = popNorm * 0.78 + 0.22 * (Math.log10(corpusModel.medianFavorites + 10) / Math.log10(corpusModel.maxFavorites + 10));
       const infoCompleteness = (coverage / 100) * 0.5 + tagRichness * 0.5;
       score = Math.round(Math.max(15, Math.min(95, (bayesianPop * 0.65 + infoCompleteness * 0.35) * 100)));
     } else {
-      // Real ensemble: L2 Logistic Probability + Rocchio + Multi-View k-NN (6 axes, IDF tags, BM25/TF-IDF)
+      // Real ensemble: Adam L2 Logistic + Rocchio + Multi-View k-NN (6 axes, IDF tags, SVD latent, BM25/TF-IDF)
       let weightedSum = 0;
       let totalW = 0;
 
       if (mlProb !== null) {
-        weightedSum += mlProb * 0.38;
-        totalW += 0.38;
+        weightedSum += mlProb * 0.34;
+        totalW += 0.34;
       }
       if (rocchioNorm !== null) {
-        weightedSum += rocchioNorm * 0.22;
-        totalW += 0.22;
+        weightedSum += rocchioNorm * 0.2;
+        totalW += 0.2;
       }
       if (traitScore !== null) {
-        weightedSum += traitScore * 0.16;
-        totalW += 0.16;
+        weightedSum += traitScore * 0.14;
+        totalW += 0.14;
       }
       if (tagScore !== null) {
-        weightedSum += tagScore * 0.16;
-        totalW += 0.16;
+        weightedSum += tagScore * 0.14;
+        totalW += 0.14;
+      }
+      if (latentScore !== null) {
+        weightedSum += latentScore * 0.1;
+        totalW += 0.1;
       }
       if (maxText > 0) {
         weightedSum += maxText * 0.08;
@@ -469,7 +489,8 @@ export function scoreCandidates(
 
       const ensemble = totalW > 0 ? weightedSum / totalW : 0.5;
       const predLiftBoost = likedPredicted.length > 0 ? Math.min(0.06, likedPredicted.length * 0.025) : 0;
-      const rawPct = (ensemble + predLiftBoost) * 100 + discoveryBonus * 0.6 + preferenceAdjustment;
+      const rawPct =
+        (ensemble + predLiftBoost) * 100 + discoveryBonus * 0.55 + ucbBonus * 0.6 + preferenceAdjustment;
       score = Math.max(4, Math.min(99, Math.round(rawPct)));
     }
 
@@ -570,11 +591,13 @@ export function scoreCandidates(
         traitScore: traitScore === null ? null : Math.round(traitScore * 100),
         textScore: Math.round(maxText * 100),
         tagScore: tagScore === null ? null : Math.round(tagScore * 100),
+        latentScore: latentScore === null ? null : Math.round(latentScore * 100),
         mlProbability: mlProb === null ? null : Math.round(mlProb * 100),
         rocchioScore: rocchioNorm === null ? null : Math.round(rocchioNorm * 100),
         noveltyScore: Math.round(novelty * 100),
         preferenceAdjustment,
         discoveryBonus,
+        ucbBonus,
       },
       modelFactors: mlModel.trained
         ? { positive: positiveFactors, negative: negativeFactors }
@@ -692,6 +715,7 @@ export function compareCharacters(
   const pw = computePairwiseSimilarity(0, 1, [left, right], model, normW);
   const tagSimilarityPercent =
     pw.tagSim === null ? null : Math.round(sparseDot(model.tagVectors[0], model.tagVectors[1]) * 100);
+  const latentSimilarityPercent = pw.latentSim === null ? null : Math.round(pw.latentSim * 100);
   const textSimilarityPercent = Math.round(
     (sparseDot(model.textVectors[0], model.textVectors[1]) * 0.6 +
       ((computeBm25Score(model.bm25TermFreqs[0], 1, model) + computeBm25Score(model.bm25TermFreqs[1], 0, model)) / 2) *
@@ -714,6 +738,7 @@ export function compareCharacters(
     sharedTraits,
     sharedApiTags,
     tagSimilarityPercent,
+    latentSimilarityPercent,
     textSimilarityPercent,
     rows,
     note,
@@ -727,25 +752,29 @@ export function computeEngineMetrics(
 ): EngineMetrics {
   const normW = normalizeWeights(weights);
   const model = buildCorpusModel(corpus);
-  const evaluation = evaluateTagPredictionLOO(corpus, model, normW, 60);
+  const evaluation = evaluateTagPredictionGroupKFold(corpus, normW, 5, 80);
   const interactions = synthesizeInteractions(profile);
   const userModel = trainPreferenceModel(interactions, corpus, model, normW);
 
   return {
     algorithm:
-      'Ensemble hybride : Régression logistique L2 + Rocchio + k-NN multi-vues (6 axes IDF, Tags IDF/Rank, BM25/TF-IDF) + PPMI/Lift + MMR',
+      'Ensemble hybride v2 : Régression logistique Adam L2 adaptative + Rocchio + k-NN CSLS multi-vues (6 axes IDF, Tags IDF/Rank, SVD latent, BM25/TF-IDF) + PPMI/Lift + UCB + MMR',
     corpusSize: corpus.length,
     taggedCharacters: corpus.filter((c) => (c.apiTags || []).length > 0).length,
     uniqueTags: model.tagDf.size,
     uniqueTerms: model.tokenIdf.size,
+    svdDimensions: model.svdDim,
     evaluation,
     userModel: {
       trained: userModel.trained,
+      optimizer: userModel.optimizer,
       trainingSamples: userModel.trainingSamples,
       positiveSamples: userModel.positiveSamples,
       negativeSamples: userModel.negativeSamples,
       activeFeatures: userModel.activeFeatures,
       trainLoss: userModel.trainLoss,
+      brierScore: userModel.brierScore,
+      rankingAuc: userModel.rankingAuc,
       regularizationLambda: userModel.regularizationLambda,
       topPositiveFeatures: userModel.topPositiveFeatures,
       topNegativeFeatures: userModel.topNegativeFeatures,

@@ -218,13 +218,14 @@ export async function openCharacterDetailModal(initialChar, ctx) {
     const predictedTagsRow = predictedTags.length > 0
       ? el('div', { style: 'display:flex; flex-direction:column; gap:4px; margin-top:8px;' },
           el('strong', { style: 'color: var(--text); font-size:0.86rem; font-weight:600;' },
-            'Tags prédits (k-NN bayésien + PPMI + Lift) :',
+            'Tags prédits (k-NN CSLS + PPMI + SVD + Lift) :',
           ),
           el('ul', { style: 'margin:0 0 0 18px; padding:0; color: var(--text-muted); font-size:0.84rem;' },
             predictedTags.map((pt) => {
               const stats = [`${pt.confidence} %`];
               if (typeof pt.lift === 'number') stats.push(`lift ${pt.lift}×`);
               if (typeof pt.pmi === 'number' && pt.pmi > 0) stats.push(`PPMI ${pt.pmi}`);
+              if (typeof pt.svdScore === 'number' && pt.svdScore > 0) stats.push(`SVD ${pt.svdScore}`);
               const origin = pt.fromCharacters?.length ? ` · via ${pt.fromCharacters.join(', ')}` : '';
               const learned = pt.likelyLiked && typeof pt.learnedWeight === 'number'
                 ? ` · poids appris +${pt.learnedWeight}`
@@ -245,8 +246,10 @@ export async function openCharacterDetailModal(initialChar, ctx) {
     if (typeof b.rocchioScore === 'number') metricParts.push(`Rocchio : ${b.rocchioScore} %`);
     if (typeof b.traitScore === 'number') metricParts.push(`Axes 6D (IDF) : ${b.traitScore} %`);
     if (typeof b.tagScore === 'number') metricParts.push(`Tags API (IDF) : ${b.tagScore} %`);
+    if (typeof b.latentScore === 'number') metricParts.push(`SVD latent : ${b.latentScore} %`);
     if (typeof b.textScore === 'number' && b.textScore > 0) metricParts.push(`BM25 / TF-IDF : ${b.textScore} %`);
     if (typeof b.noveltyScore === 'number' && !char.coldStart) metricParts.push(`Nouveauté : ${b.noveltyScore} %`);
+    if (typeof b.ucbBonus === 'number' && b.ucbBonus > 0 && !char.coldStart) metricParts.push(`UCB : +${b.ucbBonus}`);
 
     const modelFactorsRow = char.modelFactors && (char.modelFactors.positive?.length || char.modelFactors.negative?.length)
       ? el('div', { style: 'font-size:0.82rem; color: var(--text-muted); margin-top:6px;' },

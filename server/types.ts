@@ -16,7 +16,8 @@ export interface PredictedTag {
   tag: string;
   confidence: number; // Calibrated Bayesian posterior probability 0..99
   lift: number; // Ratio P(tag | candidate) / P(tag) in corpus
-  pmi: number; // Mean positive pointwise mutual information with candidate's verified tags
+  pmi: number; // Support-shrunk mean positive pointwise mutual information
+  svdScore?: number; // Dense Truncated-SVD latent cosine similarity (0..1)
   fromCharacters: string[];
   likelyLiked: boolean;
   learnedWeight: number | null; // Weight from L2 logistic preference model when trained
@@ -90,11 +91,13 @@ export interface ScoredCharacter extends CharacterRecord {
     traitScore: number | null; // IDF-weighted cosine over immutable 6 axes
     textScore: number; // Combined sublinear TF-IDF cosine + BM25 score
     tagScore: number | null; // IDF & rank-weighted API tag cosine
+    latentScore: number | null; // Truncated SVD latent semantic cosine (0..100)
     mlProbability: number | null; // Calibrated L2 logistic regression probability (0..100)
     rocchioScore: number | null; // Rocchio prototype cosine (0..100)
     noveltyScore: number; // 1 - max similarity to liked items (0..100)
     preferenceAdjustment: number;
     discoveryBonus: number;
+    ucbBonus: number; // UCB exploration bonus 1/sqrt(support + 1)
   };
   modelFactors?: {
     positive: FeatureContribution[];
@@ -120,6 +123,7 @@ export interface ComparisonResult {
   sharedTraits: string[];
   sharedApiTags: string[];
   tagSimilarityPercent: number | null;
+  latentSimilarityPercent?: number | null;
   textSimilarityPercent: number;
   rows: ComparisonRow[];
   note: string;
@@ -131,23 +135,29 @@ export interface EngineMetrics {
   taggedCharacters: number;
   uniqueTags: number;
   uniqueTerms: number;
+  svdDimensions?: number;
   evaluation: {
     method: string;
+    folds?: number;
     testedItems: number;
     hitRateAt5: number; // %
     baselineHitRateAt5: number; // % (naive corpus popularity baseline)
     precisionAt3: number; // %
     recallAt5: number; // %
     mrr: number; // 0..1
+    ndcgAt5: number; // 0..1
     predictionCoverage: number; // %
   };
   userModel: {
     trained: boolean;
+    optimizer: string;
     trainingSamples: number;
     positiveSamples: number;
     negativeSamples: number;
     activeFeatures: number;
     trainLoss: number | null;
+    brierScore: number | null;
+    rankingAuc: number | null;
     regularizationLambda: number;
     topPositiveFeatures: FeatureContribution[];
     topNegativeFeatures: FeatureContribution[];
