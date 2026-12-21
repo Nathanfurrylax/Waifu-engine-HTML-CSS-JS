@@ -139,17 +139,15 @@ flowchart LR
 ```
 
 Le TF sous-linéaire est :
-```maths
-\[
-TF_{sub}(t,d) = 1 + \log(count(t,d))
-\]
+
+```math
+TF_{sub}(t,d) = 1 + \log(	ext{count}(t,d))
 ```
+
 Le vecteur TF-IDF est normalisé en L2 :
 
-```maths
-\[
-\hat{x} = \frac{x}{\sqrt{\sum_i x_i^2}}
-\]
+```math
+ec{v}_{norm} = rac{ec{v}}{\|ec{v}\|_2} = rac{ec{v}}{\sqrt{\sum_i v_i^2}}
 ```
 
 ## 6. Similarité pair à pair
@@ -179,20 +177,16 @@ flowchart TD
 
 La similarité tags applique un shrinkage :
 
-```maths
-\[
-TagSimilarity = Cosinus(TagA, TagB) \times
-\frac{shared}{shared + 1}
-\]
+```math
+	ext{TagSimilarity} = 	ext{Cosinus}(TagA, TagB) 	imes rac{	ext{shared}}{	ext{shared} + 1}
 ```
 
 La similarité texte combine :
 
-```maths
-TextSimilarity = 0.6 \times Cosinus(TFIDF) +
-0.4 \times BM25_{symétrique}
-\]
+```math
+	ext{TextSimilarity} = 0.6 	imes 	ext{Cosinus}(	ext{TFIDF}) + 0.4 	imes 	ext{BM25}_{	ext{symétrique}}
 ```
+
 Les poids sont renormalisés si une vue manque de données.
 
 ## 7. Score des candidats
@@ -266,22 +260,19 @@ flowchart TD
 
 La cible synthétique combine les signaux :
 
-- rating : \((score - 5.5)/4.5\)
-- like : \(0.85\)
-- neutral : \(0\)
-- dislike : \(-0.75\)
-- pas intéressé : \(-1\)
-- favori : \(1\)
+- rating : $(score - 5.5)/4.5$
+- like : $0.85$
+- neutral : $0$
+- dislike : $-0.75$
+- pas intéressé : $-1$
+- favori : $1$
 
 Le modèle utilise 140 époques maximum, un taux d'apprentissage de 0.45 et une régularisation L2 de 0.35.
 
 La prédiction passe par une sigmoïde :
 
-```maths
-\[
-P(y=1)=\frac{1}{1+e^{-z}},
-\qquad z=b+\sum_i w_i x_i
-\]
+```math
+P(y=1)=rac{1}{1+e^{-z}}, \qquad z=b+\sum_i w_i x_i
 ```
 
 ## 9. Rocchio centroid
@@ -323,19 +314,14 @@ flowchart TD
 
 Un voisin reçoit un noyau exponentiel basé sur la similarité :
 
-```maths
-\[
-neighborWeight = similarity^{1.6}
-\]
+```math
+	ext{neighborWeight} = 	ext{similarity}^{1.6}
 ```
 
 Le postérieur utilise une régularisation vers le prior :
 
-```maths
-\[
-P(t|N)=
-\frac{weightedHit + 0.25 \times P(t)}{totalWeight + 0.25}
-\]
+```math
+P(t|N) = rac{	ext{weightedHit} + 0.25 	imes P(t)}{	ext{totalWeight} + 0.25}
 ```
 
 Un tag est rejeté s'il présente trop peu de lift ou reste trop générique. La carte finale contient confiance, lift, PPMI, personnages sources et alignement avec les préférences apprises.
@@ -358,11 +344,9 @@ flowchart LR
 
 La formule est :
 
-```maths
-\[
-PPMI(a,b)=\max(0, PMI(a,b)\times
-\frac{coWeight}{coWeight+1.5})
-\]
+```math
+	ext{PPMI}(a,b) = \max\left(0, 	ext{PMI}(a,b) 	imes rac{	ext{coWeight}}{	ext{coWeight}+1.5}
+ight)
 ```
 
 ## 12. Validation croisée des tags
